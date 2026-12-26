@@ -14,6 +14,10 @@ Automatic installation 2:
 
 Working out of box. By default player local time will be used. 
 
+## Control panel
+
+Type `/8 dn ui` for the in-game menu. Choices are saved. To add a custom sky: `/8 dn add <list> <aero name>`, for example list `night` or `night-weather`.
+
 ## Commands
 
 /8 dn type <type> (local, server or static) - change type of time change, static means you want configure mod to use one desired day part, as example night 

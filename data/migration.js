@@ -5,7 +5,13 @@ const DefaultSettings = {
 	"staticTime": "night",
 	"updateTryDelay": 1800000,
 	"delayAtSpawn": 3000,
-	"transitionTime": 5
+	"transitionTime": 5,
+	"useWeather": true,
+	"pinnedAero": "",
+	"disabled": {},
+	"custom": {},
+	"effect": "any",
+	"tags": { "EX01_ATW_Start_Aeroset.AERO.EX01_ATW_Start_01_Rain_A_AERO": "rain", "BF_snowBattle_aeroset.AERO.BF_snowBattle_renew_AERO": "snow" }
 }
 
 module.exports = function MigrateSettings(from_ver, to_ver, settings) {
@@ -14,7 +20,7 @@ module.exports = function MigrateSettings(from_ver, to_ver, settings) {
 		return { ...DefaultSettings, ...settings };
 	} else if (from_ver === null) {
 		// No config file exists, use default settings
-		return DefaultSettings;
+		return JSON.parse(JSON.stringify(DefaultSettings));
 	} else {
 		// Migrate from older version (using the new system) to latest one
 		if (from_ver + 1 < to_ver) {
@@ -32,6 +38,12 @@ module.exports = function MigrateSettings(from_ver, to_ver, settings) {
 				break;
 			case 3:
 				settings.useWeather = true;
+				break;
+			case 4:
+				Object.assign(settings, { pinnedAero: "", disabled: {}, custom: {} });
+				break;
+			case 5:
+				Object.assign(settings, { effect: "any", tags: { "EX01_ATW_Start_Aeroset.AERO.EX01_ATW_Start_01_Rain_A_AERO": "rain", "BF_snowBattle_aeroset.AERO.BF_snowBattle_renew_AERO": "snow" } });
 				break;
 		}
 

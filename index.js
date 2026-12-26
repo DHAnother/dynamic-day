@@ -1,6 +1,7 @@
 
 const { DateTime } = require("luxon");
 
+const startMenu = require("./ui/menu");
 const aeroData = require("./data/aero.json");
 const tz = require("./data/tz.json");
 
@@ -17,7 +18,12 @@ class DynamicDayTime {
 		let lastAero = undefined;
 		let lastDayPart = undefined;
 
+		let activeAero;
 		const sendAero = (aero, blendTime) => {
+			// switch the previous sky off first so it can't stay on top of the new one
+			if (activeAero && activeAero !== aero)
+				mod.send("S_AERO", 1, { "enabled": false, "blendTime": blendTime, "aeroSet": activeAero });
+			activeAero = aero;
 			mod.send("S_AERO", 1, {
 				"enabled": true,
 				"blendTime": blendTime,
@@ -40,7 +46,7 @@ class DynamicDayTime {
 		}
 
 		const applyAero = (aero, blendTime) => {
-			if(mod.game.me.inDungeon) return;
+			if(!mod.game.isIngame || mod.game.me.inDungeon) return;
 			resetAero();
 			sendAero(aero, blendTime);
 		};
@@ -59,24 +65,116 @@ class DynamicDayTime {
 			else if (hours >= 17 && hours < 23) return mod.settings.useWeather ? "evening-weather" : "evening";
 		}
 
+		// all skies listed for a day part, including ones added in the panel
+		const listFor = part => [...aeroData.enumAero[part], ...(mod.settings.custom[part] || [])];
+
+		const show = (aero, blendTime = mod.settings.transitionTime) => {
+			lastAero = aero;
+			applyAero(aero, blendTime);
+		};
+
 		const generateAero = (force = false) => {
-			let newDayPart = getCurrentDayState();
+			const part = getCurrentDayState();
+			if (mod.settings.pinnedAero) {
+				if (force || lastAero !== mod.settings.pinnedAero) show(mod.settings.pinnedAero);
+				return;
+			}
+			if (!force && part === lastDayPart) return;
+			lastDayPart = part;
 
-			if (!force && newDayPart === lastDayPart) return;
+			const off = mod.settings.disabled[part] || [];
+			let pool = listFor(part).filter(x => !off.includes(x));
+			if (!pool.length) pool = listFor(part);
 
-			let arr = aeroData.enumAero[newDayPart];
-			let newAero = arr[Math.floor(Math.random() * arr.length)];
+			const effect = mod.settings.effect;
+			if (effect !== "any") {
+				const has = x => mod.settings.tags[x] === effect;
+				// prefer this time of day, otherwise any sky marked with the effect
+				const match = pool.filter(has);
+				const anywhere = Object.keys(mod.settings.tags).filter(has);
+				if (match.length) pool = match;
+				else if (anywhere.length) pool = anywhere;
+			}
+			const others = pool.filter(x => x !== lastAero);
+			if (others.length) pool = others;
+			show(pool[Math.floor(Math.random() * pool.length)]);
+		};
 
-			if (lastAero !== newAero) {
-				lastAero = newAero;
-				lastDayPart = newDayPart;
+		const restartTimer = () => {
+			mod.clearInterval(intervalRef);
+			intervalRef = mod.setInterval(generateAero, mod.settings.updateTryDelay);
+		};
 
-				applyAero(newAero, mod.settings.transitionTime)
+		const int = (v, min, max) => Math.min(max, Math.max(min, Math.round(Number(v)) || min));
+
+		const state = () => ({
+			settings: mod.settings,
+			parts: Object.fromEntries(allowedDayPart.map(p => [p, listFor(p)])),
+			builtin: aeroData.enumAero,
+			current: lastAero || "",
+			part: getCurrentDayState(),
+			blocked: !mod.game.isIngame ? "Not in game yet" : mod.game.me.inDungeon ? "In a dungeon, sky changes are off" : ""
+		});
+
+		const actions = {
+			apply: ({ aero }) => show(String(aero)),
+			pin: ({ aero }) => {
+				mod.settings.pinnedAero = String(aero || "");
+				generateAero(true);
+			},
+			roll: () => generateAero(true),
+			tag: ({ aero, value }) => {
+				if (["clear", "rain", "snow"].includes(value)) mod.settings.tags[String(aero)] = value;
+				else delete mod.settings.tags[String(aero)];
+			},
+			effect: ({ value }) => {
+				if (!["any", "clear", "rain", "snow"].includes(value)) return;
+				mod.settings.effect = value;
+				mod.settings.pinnedAero = "";
+				generateAero(true);
+			},
+			toggle: ({ part, aero, on }) => {
+				if (!allowedDayPart.includes(part)) return;
+				const off = (mod.settings.disabled[part] || []).filter(x => x !== aero);
+				if (!on) off.push(aero);
+				mod.settings.disabled[part] = off;
+			},
+			add: ({ part, aero }) => {
+				aero = String(aero || "").trim();
+				if (!allowedDayPart.includes(part) || !/^[\w.]+$/.test(aero) || listFor(part).includes(aero)) return;
+				mod.settings.custom[part] = [...(mod.settings.custom[part] || []), aero];
+			},
+			remove: ({ part, aero }) => {
+				if (!allowedDayPart.includes(part)) return;
+				mod.settings.custom[part] = (mod.settings.custom[part] || []).filter(x => x !== aero);
+			},
+			set: ({ key, value }) => {
+				const s = mod.settings;
+				if (key === "timeType" && allowedTimeType.includes(value)) s.timeType = value;
+				else if (key === "staticTime" && allowedDayPart.includes(value)) s.staticTime = value;
+				else if (key === "useWeather") s.useWeather = !!value;
+				else if (key === "transitionTime") s.transitionTime = int(value, 1, 10);
+				else if (key === "delayAtSpawn") s.delayAtSpawn = int(value, 0, 60000);
+				else if (key === "updateTryDelay") {
+					s.updateTryDelay = int(value, 60000, 86400000);
+					restartTimer();
+				}
+				else return;
+				if (["timeType", "staticTime", "useWeather"].includes(key)) generateAero(true);
 			}
 		};
 
+		// write settings to disk right after every change, not only when Toolbox closes cleanly
+		for (const [name, action] of Object.entries(actions)) {
+			actions[name] = args => {
+				action(args || {});
+				if (typeof mod.saveSettings === "function") mod.saveSettings();
+			};
+		}
+		const menu = startMenu(mod, state, actions);
+		
 		mod.hook("S_LOGIN", "event", () => { 
-			intervalRef = mod.setInterval(generateAero, mod.settings.updateTryDelay);
+			restartTimer();
 		});
 
 		mod.hook("S_RETURN_TO_LOBBY", "event", () => {
@@ -94,6 +192,10 @@ class DynamicDayTime {
 
 		
 		mod.command.add("dn", {
+			"ui": () => menu(),
+			"menu": (...args) => menu(...args),
+			"add": (part, aero) => { actions.add({ part, aero }); menu("list", part); },
+			"remove": (part, aero) => { actions.remove({ part, aero }); menu("list", part); },
 			"type": (type) => { 
 				if (!allowedTimeType.includes(type)) {
 					mod.command.message("Invalid time type parameter!");
